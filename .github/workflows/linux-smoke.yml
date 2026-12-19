@@ -1,0 +1,52 @@
+name: Linux package smoke test
+on:
+  workflow_dispatch:
+    inputs:
+      asset:
+        required: true
+        type: string
+      digest:
+        required: true
+        type: string
+permissions:
+  contents: write
+jobs:
+  smoke:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 8
+    steps:
+      - name: Verify package
+        env:
+          ASSET: ${{ inputs.asset }}
+          DIGEST: ${{ inputs.digest }}
+          TOKEN: ${{ github.token }}
+        run: |
+          [[ "$ASSET" =~ ^[0-9]+$ && "$DIGEST" =~ ^[a-f0-9]{64}$ ]]
+          curl --fail-with-body -sSL --retry 2 -H "Authorization: Bearer $TOKEN" -H "Accept: application/octet-stream" "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/assets/$ASSET" -o app.tgz
+          echo "$DIGEST  app.tgz" | sha256sum -c -
+      - name: Launch desktop and check CLI
+        run: |
+          tar xzf app.tgz
+          ./MWPCODE/resources/opencode-cli --version | grep -F 2.6.3
+          ELECTRON_RUN_AS_NODE=1 ./MWPCODE/MWPCODE -p 'process.versions.electron'
+          sudo chown root:root MWPCODE/chrome-sandbox
+          sudo chmod 4755 MWPCODE/chrome-sandbox
+          export OPENCODE_DESKTOP_TEST_ROOT="$RUNNER_TEMP/qa"
+          mkdir -p "$OPENCODE_DESKTOP_TEST_ROOT"
+          xvfb-run -a ./MWPCODE/MWPCODE --disable-gpu > desktop.log 2>&1 &
+          app=$!
+          for i in {1..50}; do
+            sleep 2
+            kill -0 "$app" || break
+            if grep -rqs 'v2 CLI background service ready' "$OPENCODE_DESKTOP_TEST_ROOT" ~/.config --include=main.log; then
+              sleep 5
+              kill -0 "$app"
+              grep -rh 'runningVersion' "$OPENCODE_DESKTOP_TEST_ROOT" ~/.config --include=main.log | grep 2.6.3
+              if grep -rhE '\[error\]' "$OPENCODE_DESKTOP_TEST_ROOT" ~/.config --include='*.log' | head -20 | grep .; then exit 1; fi
+              exit 0
+            fi
+          done
+          tail -30 desktop.log
+          find "$OPENCODE_DESKTOP_TEST_ROOT" ~/.config -name main.log -exec tail -30 {} \;
+          exit 1
+
